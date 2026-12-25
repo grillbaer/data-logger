@@ -214,7 +214,7 @@ if __name__ == "__main__":
 
 
     def _serial_factory():
-        return Serial(port="/dev/ttyUSB0", baudrate=9600, timeout=0.2)
+        return Serial(port="/dev/serial0", baudrate=9600, timeout=0.2)
 
 
     reader = PowerMeterSmlObisReader(serial_factory=_serial_factory)

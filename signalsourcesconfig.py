@@ -17,7 +17,6 @@ from serial import Serial
 from powermetersmlobis import PowerMeterSmlObisReader
 from signalsources import TsicSource, Ds1820Source, DeltaSource, DigitalInSource, MappingSource, SignalSource, \
     SignalValue, PulseSource
-from powermeterapatorec3 import PowerMeterApatorEC3Repeating, PowerMeterApatorEC3
 
 try:
     with open("secret-mqtt-password", "r") as f:
@@ -27,11 +26,11 @@ except IOError:
 
 pigpio_pi = pigpio.pi()
 
-power_meter_heat = PowerMeterApatorEC3Repeating(PowerMeterApatorEC3("/dev/serial0"), 10, 2*60)
+power_meter_total =     PowerMeterSmlObisReader(serial_factory=lambda: Serial(port="/dev/serial0", baudrate=9600, timeout=0.2))
 power_meter_household = PowerMeterSmlObisReader(serial_factory=lambda: Serial(port="/dev/ttyUSB0", baudrate=9600, timeout=0.2))
 
 
-def power_meter_hh_map_func(identifier: str, pmeter: PowerMeterSmlObisReader, _: Any) -> SignalValue:
+def power_meter_map_func(identifier: str, pmeter: PowerMeterSmlObisReader, _: Any) -> SignalValue:
     obis_value = pmeter.values_by_id.get(identifier)
     if obis_value is not None:
         return SignalValue(obis_value.numeric_value, SignalSource.STATUS_OK, time.time())
@@ -61,42 +60,37 @@ _lu_zu         = TsicSource(     'temp-air-supply',          pigpio_pi, 16,     
 _lu_ab         = TsicSource(     'temp-air-return',          pigpio_pi, 20,        label='Abluft',            unit='°C', value_format='{:.1f}',    color=[0.9, 0.6, 0.3, 1.0], z_order=0)
 _lu_aussen     = TsicSource(     'temp-outdoor',             pigpio_pi, 21,        label='Außentemperatur',   unit='°C', value_format='{:.1f}',    color=[0.1, 0.5, 0.2, 1.0], z_order=1)
 
-_ht_leistung   = MappingSource(  'power-heat-high-tariff',   power_meter_heat,     label='Leistung HT',       unit='W',  value_format='{:.0f}',    color=[0.9, 0.4, 0.1, 1.0], with_graph=False, stale_secs=10*60,
-                                 mapping_func=lambda pmeter, reading: SignalValue(pmeter.high.power,
-                                                                                  SignalSource.STATUS_OK if pmeter.success and pmeter.high.power is not None else SignalSource.STATUS_MISSING,
-                                                                                  pmeter.high.power_from_ts))
-_nt_leistung   = MappingSource(  'power-heat-low-tariff',    power_meter_heat,     label='Leistung NT',       unit='W',  value_format='{:.0f}',    color=[0.2, 0.3, 0.9, 1.0], with_graph=False, stale_secs=10*60,
-                                 mapping_func=lambda pmeter, reading: SignalValue(pmeter.low.power,
-                                                                                  SignalSource.STATUS_OK if pmeter.success and pmeter.low.power is not None else SignalSource.STATUS_MISSING,
-                                                                                  pmeter.low.power_from_ts))
-_ht_reading    = MappingSource(  'reading-heat-high-tariff', power_meter_heat,     label='Stand HT',          unit='kWh',value_format='{:.1f}',    color=[0.9, 0.4, 0.1, 0.5], with_graph=False, stale_secs=30, small=True,
-                                 mapping_func=lambda pmeter, reading: SignalValue(reading.consumption_high_sum_kwh,
-                                                                                  SignalSource.STATUS_OK if reading.consumption_high_sum_kwh is not None else SignalSource.STATUS_MISSING,
-                                                                                  pmeter.reading_ts))
-_nt_reading    = MappingSource(  'reading-heat-low-tariff', power_meter_heat,      label='Stand NT',          unit='kWh',value_format='{:.1f}',    color=[0.2, 0.3, 0.9, 0.5], with_graph=False, stale_secs=30, small=True,
-                                 mapping_func=lambda pmeter, reading: SignalValue(reading.consumption_low_sum_kwh,
-                                                                                  SignalSource.STATUS_OK if reading.consumption_low_sum_kwh is not None else SignalSource.STATUS_MISSING,
-                                                                                  pmeter.reading_ts))
+_total_leistung    = MappingSource('power-total',           power_meter_total,     label='Leistung Gesamt',   unit='W',  value_format='{:.0f}',    color=[0.9, 0.8, 0.1, 1.0], with_graph=False, stale_secs=10,
+                                 mapping_func=partial(power_meter_map_func, "active_power"))
+_total_reading     = MappingSource('reading-total-import',  power_meter_total,     label='Stand Bezug',       unit='kWh',value_format='{:.1f}',    color=[0.9, 0.8, 0.1, 0.6], with_graph=False, stale_secs=10, small=True,
+                                 mapping_func=partial(power_meter_map_func, "energy_import"))
+_total_reading_exp = MappingSource('reading-total-export',  power_meter_total,     label='Stand Einsp.',      unit='kWh',value_format='{:.1f}',    color=[0.3, 1.0, 0.1, 0.6], with_graph=False, stale_secs=10, small=True,
+                                 mapping_func=partial(power_meter_map_func, "energy_export"))
+
 _hh_leistung   = MappingSource(  'power-household',         power_meter_household, label='Leistung Haushalt', unit='W',  value_format='{:.0f}',    color=[0.9, 0.8, 0.1, 1.0], with_graph=False, stale_secs=10,
-                                 mapping_func=partial(power_meter_hh_map_func, "active_power"))
+                                 mapping_func=partial(power_meter_map_func, "active_power"))
 _hh_reading    = MappingSource(  'reading-household-import',power_meter_household, label='Stand Bezug',       unit='kWh',value_format='{:.1f}',    color=[0.9, 0.8, 0.1, 0.6], with_graph=False, stale_secs=10, small=True,
-                                 mapping_func=partial(power_meter_hh_map_func, "energy_import"))
+                                 mapping_func=partial(power_meter_map_func, "energy_import"))
 _hh_reading_exp= MappingSource(  'reading-household-export',power_meter_household, label='Stand Einsp.',      unit='kWh',value_format='{:.1f}',    color=[0.3, 1.0, 0.1, 0.6], with_graph=False, stale_secs=10, small=True,
-                                 mapping_func=partial(power_meter_hh_map_func, "energy_export"))
+                                 mapping_func=partial(power_meter_map_func, "energy_export"))
+
 _hh_frequency  = MappingSource(  'frequency-household',     power_meter_household, label=' Frequenz',         unit='Hz', value_format='{:.2f}',    color=[0.7, 0.7, 0.7, 1.0], with_graph=False, stale_secs=10,
-                                 mapping_func=partial(power_meter_hh_map_func, "frequency"))
+                                 mapping_func=partial(power_meter_map_func, "frequency"))
 _hh_leistung_l1= MappingSource(  'power-household-l1',      power_meter_household, label=' Leistung L1 Hh.',  unit='W',  value_format='{:.0f}',    color=[0.6, 0.6, 0.4, 1.0], with_graph=False, stale_secs=10,
-                                 mapping_func=partial(power_meter_hh_map_func, "active_power_l1"))
+                                 mapping_func=partial(power_meter_map_func, "active_power_l1"))
 _hh_leistung_l2= MappingSource(  'power-household-l2',      power_meter_household, label=' Leistung L2 Hh.',  unit='W',  value_format='{:.0f}',    color=[0.6, 0.6, 0.4, 1.0], with_graph=False, stale_secs=10,
-                                 mapping_func=partial(power_meter_hh_map_func, "active_power_l2"))
+                                 mapping_func=partial(power_meter_map_func, "active_power_l2"))
 _hh_leistung_l3= MappingSource(  'power-household-l3',      power_meter_household, label=' Leistung L3 Hh.',  unit='W',  value_format='{:.0f}',    color=[0.6, 0.6, 0.4, 1.0], with_graph=False, stale_secs=10,
-                                 mapping_func=partial(power_meter_hh_map_func, "active_power_l3"))
+                                 mapping_func=partial(power_meter_map_func, "active_power_l3"))
 _hh_voltage_l1 = MappingSource(  'voltage-household-l1',    power_meter_household, label=' Spannung L1 Hh.',  unit='V',  value_format='{:.1f}',    color=[0.2, 0.6, 0.7, 1.0], with_graph=False, stale_secs=10,
-                                 mapping_func=partial(power_meter_hh_map_func, "voltage_l1"))
+                                 mapping_func=partial(power_meter_map_func, "voltage_l1"))
 _hh_voltage_l2 = MappingSource(  'voltage-household-l2',    power_meter_household, label=' Spannung L2 Hh.',  unit='V',  value_format='{:.1f}',    color=[0.2, 0.6, 0.7, 1.0], with_graph=False, stale_secs=10,
-                                 mapping_func=partial(power_meter_hh_map_func, "voltage_l2"))
+                                 mapping_func=partial(power_meter_map_func, "voltage_l2"))
 _hh_voltage_l3 = MappingSource(  'voltage-household-l3',    power_meter_household, label=' Spannung L3 Hh.',  unit='V',  value_format='{:.1f}',    color=[0.2, 0.6, 0.7, 1.0], with_graph=False, stale_secs=10,
-                                 mapping_func=partial(power_meter_hh_map_func, "voltage_l3"))
+                                 mapping_func=partial(power_meter_map_func, "voltage_l3"))
+
+_heiz_leistung = DeltaSource(    'power-heat', _total_leistung, _hh_leistung,      label='Leistung Heizung',  unit='W',  value_format='{:.0f}',    color=[0.9, 0.8, 0.1, 1.0], with_graph=False)
+
 
 signal_sources_config = {
     'groups' : [
@@ -134,10 +128,10 @@ signal_sources_config = {
             _lu_ab,
             DeltaSource('temp-air-supply-return-delta', _lu_ab, _lu_zu,           label='\u0394 Ab-Zu',       unit='K',  value_format='{:.1f}', color=[0.0, 0.0, 0.0, 1.0], with_graph = False),
             _lu_aussen,
-            _ht_leistung,
-            _nt_leistung,
-            _ht_reading,
-            _nt_reading,
+            _total_leistung,
+            _total_reading,
+            _total_reading_exp,
+            _heiz_leistung,
             _hh_leistung,
             _hh_reading,
             _hh_reading_exp,
