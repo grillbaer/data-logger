@@ -7,10 +7,12 @@ __author__ = 'Holger Fleischmann'
 __copyright__ = 'Copyright 2021, Holger Fleischmann, Bavaria/Germany'
 __license__ = 'Apache License 2.0'
 
+import glob
 import logging
 import random
 import re
 import time
+from threading import Lock
 from typing import Callable, Any, Optional, NamedTuple, List
 
 import pigpio
@@ -276,25 +278,79 @@ class TsicSource(SignalSource):
         return super().__repr__() + ' bcm_gpio=' + str(self.__gpio)
 
 
+class Ds1820Bus:
+    """
+    Reads all started DS18x20 sources one after the other on a single thread.
+
+    Newer Linux kernels lock the W1 bus during the 750 ms conversion time of each sensor, so
+    that reading many sensors takes long even on concurrent threads. Therefore, let all sensors
+    convert at the same time if the kernel's bulk read trigger file is writable.
+    """
+    BULK_READ_FILES = '/sys/bus/w1/devices/w1_bus_master*/therm_bulk_read'
+
+    def __init__(self):
+        self._lock = Lock()
+        self._sources = []
+        self._timer = None
+        self._bulk_read_failed = False
+
+    def add(self, source: 'Ds1820Source') -> None:
+        with self._lock:
+            self._sources.append(source)
+            if self._timer is None:
+                self._timer = RepeatTimer(source.interval, self._read_all)
+                self._timer.start()
+
+    def remove(self, source: 'Ds1820Source') -> None:
+        with self._lock:
+            if source in self._sources:
+                self._sources.remove(source)
+            if not self._sources and self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+
+    def _read_all(self) -> None:
+        self._trigger_bulk_read()
+        with self._lock:
+            sources = list(self._sources)
+        for source in sources:
+            try:
+                source.read_and_send_value()
+            except Exception:
+                logger.exception('Failed to read ' + str(source))
+
+    def _trigger_bulk_read(self) -> None:
+        try:
+            for file_name in glob.glob(self.BULK_READ_FILES):
+                with open(file_name, 'w') as file:
+                    file.write('trigger\n')  # blocks until the conversion is finished
+            self._bulk_read_failed = False
+        except OSError as e:
+            if not self._bulk_read_failed:
+                logger.warning('No bulk read of DS1820 sensors, reading is slow: ' + str(e))
+            self._bulk_read_failed = True
+
+
 class Ds1820Source(SignalSource):
     """
     Temperature measurement signal source from DS18x20 connected to W1 bus GPIO.
     """
+    _bus = Ds1820Bus()
 
     def __init__(self, identifier: str, sensor_id: str, interval: float, **kwargs):
         super().__init__(identifier, **kwargs)
         self.sensor_id = sensor_id
-        self._timer = RepeatTimer(interval, self._read_and_send_value)
+        self.interval = interval
 
     def start(self) -> None:
         super().start()
-        self._timer.start()
+        self._bus.add(self)
 
     def stop(self) -> None:
         super().stop()
-        self._timer.cancel()
+        self._bus.remove(self)
 
-    def _read_and_send_value(self) -> None:
+    def read_and_send_value(self) -> None:
         temp = self.read_once()
         if temp is not None:
             self._send(round(temp, 3), self.STATUS_OK)
@@ -302,8 +358,11 @@ class Ds1820Source(SignalSource):
     def read_once(self) -> Optional[float]:
         try:
             with open('/sys/bus/w1/devices/' + self.sensor_id + '/w1_slave', 'r') as file:
-                file.readline()
+                crc_line = file.readline()
                 temp_line = file.readline()
+                if not crc_line.rstrip().endswith('YES'):
+                    logger.warning("No valid data from DS1820 " + self.sensor_id)
+                    return None
                 match = re.search('.*t=(-?[0-9]+)', temp_line)
                 if match is not None:
                     return float(match.group(1)) / 1000.

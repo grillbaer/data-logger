@@ -111,6 +111,10 @@ venv/bin/pip install -r requirements.txt
 echo 'SUBSYSTEM=="backlight",RUN+="/bin/chmod 666 /sys/class/backlight/%k/brightness /sys/class/backlight/%k/bl_power"' | \
   sudo tee /etc/udev/rules.d/backlight-permissions.rules
 
+# Bulk read permissions for DS18x20 sensors, reading many sensors is too slow without
+echo 'SUBSYSTEM=="w1",ACTION=="add",KERNEL=="10-*|28-*",RUN+="/bin/chmod 666 /sys/bus/w1/devices/w1_bus_master1/therm_bulk_read"' | \
+  sudo tee /etc/udev/rules.d/w1-permissions.rules
+
 # Allow reboot and shutdown from the service view without password
 echo 'pi ALL=(root) NOPASSWD: /usr/sbin/reboot, /usr/sbin/shutdown' | sudo tee /etc/sudoers.d/data-logger
 sudo chmod 440 /etc/sudoers.d/data-logger
