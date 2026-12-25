@@ -13,6 +13,8 @@ import log
 
 import logging
 from datetime import datetime
+import glob
+import os
 import time
 
 from kivy.config import Config
@@ -23,8 +25,10 @@ from kivy.uix.boxlayout import BoxLayout
 
 from mqttclient import MqttClient
 
-from signalsourcesconfig import signal_sources_config
-# from mocksignalsourcesconfig import signal_sources_config
+if os.environ.get('DATA_LOGGER_MOCK'):
+    from mocksignalsourcesconfig import signal_sources_config
+else:
+    from signalsourcesconfig import signal_sources_config
 
 logger = logging.getLogger().getChild(__name__)
 
@@ -68,7 +72,8 @@ class DataLoggerWidget(BoxLayout):
         if self._screensaver_active != activate:
             self._screensaver_active = activate
             try:
-                with open('/sys/class/backlight/rpi_backlight/bl_power', 'w') as file:
+                # the device name depends on the display driver, e.g. rpi_backlight or 10-0045
+                with open(glob.glob('/sys/class/backlight/*/bl_power')[0], 'w') as file:
                     file.write('1' if activate else '0')
             except:
                 logger.error('Could not ' + ('activate' if activate else 'deactivate') + ' screensaver')

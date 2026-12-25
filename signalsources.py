@@ -206,7 +206,7 @@ class DeltaSource(SignalSource):
         self._send_value()
 
     def _send_value(self) -> None:
-        if self._value_a == self.STATUS_MISSING or self._value_b == self.STATUS_MISSING:
+        if self._value_a.status != self.STATUS_OK or self._value_b.status != self.STATUS_OK:
             self._send(0, self.STATUS_MISSING)
         else:
             self._send(round(self._value_a.value - self._value_b.value, 3), self.STATUS_OK)
