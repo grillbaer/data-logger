@@ -2,6 +2,7 @@ from threading import Thread, Event
 from typing import Optional, Callable, List, Dict
 
 import logging
+import time
 from serial import Serial, SerialException
 from smllib import SmlStreamReader
 from smllib.errors import SmlLibException
@@ -109,6 +110,14 @@ for obis_meta in _OBIS_METAS:
 
 
 class PowerMeterSmlObisReader:
+    """
+    Reads the SML OBIS values sent by a power meter from a serial port.
+
+    Closes and reopens the port when no valid data was received for reopen_secs. USB serial
+    adapters may silently stop delivering data after an USB error until the port is reopened.
+    """
+    RETRY_SECS = 5
+
     _thread: Optional[Thread]
     _running_event: Event
     _receive_callbacks: List[Callable[['PowerMeterSmlObisReader'], None]]
@@ -122,13 +131,17 @@ class PowerMeterSmlObisReader:
     values_by_id: Dict[str, ObisValue]
 
     def __init__(self,
-                 serial_factory: Callable[[], Serial]):
+                 serial_factory: Callable[[], Serial],
+                 reopen_secs: float = 15):
         super().__init__()
         self._thread = None
         self._running_event = Event()
         self._receive_callbacks = []
         self._serial_factory = serial_factory
         self._serial = None
+        self._reopen_secs = reopen_secs
+        self._last_valid_time = 0.
+        self._problem = None
         self.values = []
         self.values_by_id = dict()
 
@@ -162,10 +175,18 @@ class PowerMeterSmlObisReader:
         logger.info("Stopped acquisition of power meter SML OBIS values")
 
     def _step(self) -> None:
-        self._open_serial()
         try:
+            self._open_serial()
             data = self._serial.read(1024)
-        except SerialException as err:
+        except (OSError, SerialException) as err:
+            self._set_problem("Power meter serial port failed: " + str(err))
+            self._close_serial()
+            time.sleep(self.RETRY_SECS)
+            return
+
+        if time.monotonic() - self._last_valid_time > self._reopen_secs:
+            self._set_problem(f"No valid data from power meter at {self._serial.port}"
+                              f" for {self._reopen_secs} s, reopening port")
             self._close_serial()
             return
 
@@ -190,6 +211,11 @@ class PowerMeterSmlObisReader:
             self.values = values
             self.values_by_id = values_by_id
 
+            self._last_valid_time = time.monotonic()
+            if self._problem is not None:
+                logger.info(f"Receiving valid data from power meter at {self._serial.port} again")
+                self._problem = None
+
             self._fire_received()
 
         except SmlLibException as err:
@@ -198,11 +224,21 @@ class PowerMeterSmlObisReader:
     def _open_serial(self) -> None:
         if self._serial is None:
             self._serial = self._serial_factory()
+            self._reader.clear()
+            self._last_valid_time = time.monotonic()
 
     def _close_serial(self) -> None:
         if self._serial is not None:
-            self._serial.close()
-            self._serial = None
+            try:
+                self._serial.close()
+            finally:
+                self._serial = None
+
+    def _set_problem(self, problem: str) -> None:
+        # log only once until valid data is received or the problem changes
+        if problem != self._problem:
+            logger.warning(problem)
+            self._problem = problem
 
 
 if __name__ == "__main__":

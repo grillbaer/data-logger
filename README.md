@@ -72,6 +72,10 @@ sudo raspi-config
 - disable login shell over serial, but enable serial port hardware
 printf '\n[all]\ndtoverlay=disable-bt\n' | sudo tee -a /boot/firmware/config.txt
 
+# Raspi 3 with 64-bit OS only: use the dwc2 USB driver, with the default driver USB serial
+# adapters stop receiving after a while ("urb stopped: -32" in dmesg)
+printf '\n[all]\ndtoverlay=dwc2,dr_mode=host\n' | sudo tee -a /boot/firmware/config.txt
+
 # Disable analog audio, it uses the same PWM hardware as pigpiod with option "-t 0"
 sudo sed -i 's/^dtparam=audio=on/dtparam=audio=off/' /boot/firmware/config.txt
 sudo reboot
